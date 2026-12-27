@@ -66,7 +66,7 @@ try {
   const friend = await join(host.room.code);
   friend.send("ai", "elite", 1);
   friend.send("circuit", "suzuka");
-  friend.send("ready", true);
+  friend.send("ready", true, friend.room.revision);
   await waitFor(() => host.room.roster[1]?.ready, "missing guest");
   assert.equal(host.room.circuit, "spa");
   assert.deepEqual(host.room.ai, []);
@@ -75,14 +75,24 @@ try {
   host.send("circuit", "unknown");
   host.send("ai", "pro", 1);
   host.send("ai", "pro", 1);
-  host.send("ai", "club", 1);
   await waitFor(() => friend.room.roster.length === 4, "missing opponents");
-  assert.equal(friend.room.revision, 2);
+  assert.equal(friend.room.revision, 3);
   assert.deepEqual(friend.room.ai, ["pro", "pro"]);
   assert(!friend.room.roster.some(p => p.ready));
-  await join(host.room.code, { reject: true });
+  friend.send("move", 0, 2, friend.room.revision);
+  host.send("move", 1, 4, friend.room.revision);
+  host.send("move", 1, 3, friend.room.revision - 1);
+  host.send("move", 2, 0, friend.room.revision);
+  await waitFor(() => friend.room.order, "missing starting grid");
+  assert.deepEqual(friend.room.order, [2, 0, 1, 3]);
+  const late = await join(host.room.code);
+  assert.deepEqual(late.room.order, [3, 0, 1, 4, 2]);
+  late.send("leave");
+  await waitFor(() => friend.room.order.length === 4, "late guest did not leave");
   host.send("leave");
   await waitFor(() => friend.room.slot === 0, "host did not transfer");
+  assert.deepEqual(friend.room.order, [1, 0, 2]);
+  friend.send("move", 1, 0, friend.room.revision);
   friend.send("ai", "pro", -1);
   friend.send("circuit", "spielberg");
   await waitFor(() => friend.room.circuit === "spielberg", "missing new circuit");
@@ -101,6 +111,21 @@ try {
   for (const slot of [1, 2]) assert(friend.frame[4 + stride * slot] > 5);
   friend.send("leave");
   console.log("Host transfer, setup validation, capacity, stale readiness and AI driving passed");
+
+  const leader = await join("host/spa/formula");
+  const field = [leader, ...await Promise.all(Array.from({ length: 19 }, () => join(leader.room.code)))];
+  await waitFor(() => field.every(p => p.room.roster.length === 20), "missing private drivers");
+  await join(leader.room.code, { reject: true });
+  leader.send("move", 0, 19, leader.room.revision);
+  await waitFor(() => field.every(p => p.room.order?.[19] === 0), "starting order did not reach every peer");
+  for (const p of field) p.send("ready", true, p.room.revision);
+  await waitFor(() => field.every(p => p.frame), "twenty drivers did not start");
+  for (const p of field) {
+    assert.equal(p.frame[1], 20);
+    assert.equal(ranking(p.frame).at(-1).slot, 0);
+    p.send("leave");
+  }
+  console.log("Twenty human connections, full room rejection and reordered start passed");
 
   const path = "quick/aurelia/formula";
   await join(path, { reject: true, cookie: "" });

@@ -10,6 +10,7 @@ mock.module("cloudflare:workers", () => ({ DurableObject: Host, WorkerEntrypoint
 const restored = [];
 mock.module("./.build/assets/deck/grid.wasm", () => ({ default: {} }));
 mock.module("./.build/assets/deck/roads.js", () => ({ unpack: async road => road }));
+mock.module("./.build/assets/deck/lineup.js", () => ({ most: 20 }));
 mock.module("./.build/assets/deck/levels.js", () => ({
   levels: ["rookie", "club", "pro", "elite"].map(id => ({ id, label: id })),
 }));
@@ -232,11 +233,18 @@ test("a failed track change keeps the previous road playable and the private gri
   expect(race.road).toBe("/deck/roads/spa.road");
   await race.webSocketMessage(ws, JSON.stringify(["circuit", "spielberg"]));
   race.webSocketMessage(ws, JSON.stringify(["ai", "club", 1]));
+  race.webSocketMessage(ws, JSON.stringify(["move", 1, 0, 3]));
   const resumed = new RaceRoom(ctx, env);
   await awake;
   expect(resumed.road).toBe("/deck/roads/spielberg.road");
   expect(resumed.room.ai).toEqual(["club"]);
-  expect(resumed.room.revision).toBe(3);
+  expect(resumed.room.revision).toBe(4);
+  expect(resumed.room.order).toEqual([1, 0]);
+  resumed.webSocketMessage(ws, JSON.stringify(["ai", "club", "fill"]));
+  expect(resumed.room.order.length).toBe(20);
+  resumed.webSocketMessage(ws, JSON.stringify(["clear-ai"]));
+  expect(resumed.room.order).toEqual([0]);
+  expect(resumed.room.ai).toEqual([]);
 });
 
 test("private rooms keep connected drivers, then save just the setup after the reconnect window", async () => {
@@ -248,7 +256,7 @@ test("private rooms keep connected drivers, then save just the setup after the r
   const driver = { id: "guest", away: 0 };
   const old = Date.now() - 660000;
   race.room = { id: "ABCD567", phase: "lobby", since: old, quick: false, circuit: "spa",
-    model: "gt3", ai: ["pro"], players: [driver] };
+    model: "gt3", ai: ["pro", "club"], players: [driver], order: [2, 0, 1] };
   race.links.set(driver.id, {});
   await race.alarm();
   expect(race.room.phase).toBe("lobby");
@@ -264,7 +272,8 @@ test("private rooms keep connected drivers, then save just the setup after the r
   expect(race.room.raceId).toBe("active");
   driver.away = Date.now() - 121000;
   await race.alarm();
-  expect(race.room).toMatchObject({ id: "ABCD567", phase: "lobby", players: [], circuit: "spa", model: "gt3", ai: ["pro"] });
+  expect(race.room).toMatchObject({ id: "ABCD567", phase: "lobby", players: [], circuit: "spa", model: "gt3", ai: ["club", "pro"] });
+  expect(race.room.order).toBeUndefined();
   expect(kv.get("race").frame).toBeNull();
   expect(race.room.raceId).toBeUndefined();
   race.room.since = old;
