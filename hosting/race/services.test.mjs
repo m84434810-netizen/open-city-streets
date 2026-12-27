@@ -10,6 +10,9 @@ mock.module("cloudflare:workers", () => ({ DurableObject: Host, WorkerEntrypoint
 const restored = [];
 mock.module("./.build/assets/deck/grid.wasm", () => ({ default: {} }));
 mock.module("./.build/assets/deck/roads.js", () => ({ unpack: async road => road }));
+mock.module("./.build/assets/deck/levels.js", () => ({
+  levels: ["rookie", "club", "pro", "elite"].map(id => ({ id, label: id })),
+}));
 mock.module("./.build/assets/deck/models.js", () => ({
   vehicles: ["vector", "formula", "gt3", "touring", "m3", "g63", "mcqueen", "tow-mater", "guido"].map(id => ({ id })),
 }));
@@ -205,6 +208,35 @@ test("a race saved by an earlier car model closes its room instead of failing on
   const late = await older.room.fetch(new Request(base, { headers: { "X-Grid": JSON.stringify({ driver: { id: "guest" } }) } }));
   expect(late.status).toBe(404);
   expect(roads).toEqual(["/deck/roads/spa.road", "/deck/roads/spa.road"]);
+});
+
+test("a failed track change keeps the previous road playable and the private grid survives sleep", async () => {
+  const { RaceRoom } = await import("./room.js");
+  const room = { id: "ABCD567", circuit: "spa", formula: true, quick: false, phase: "lobby",
+    players: [{ id: "guest", name: "Guest", number: null, ready: true, away: 0 }] };
+  const sent = [];
+  const ws = { readyState: WebSocket.OPEN, send: data => sent.push(JSON.parse(data)), deserializeAttachment: () => ({ id: "guest" }) };
+  let saved = { room }, awake;
+  const kv = { get: () => structuredClone(saved), put: (_, value) => { saved = structuredClone(value); } };
+  const ctx = { storage: { kv }, getWebSockets: () => [ws], blockConcurrencyWhile: task => (awake = task()) };
+  const env = { ASSETS: { async fetch(file) {
+    if (file.pathname === "/deck/roads/suzuka.road") throw Error("offline");
+    return file.pathname;
+  } } };
+  const race = new RaceRoom(ctx, env);
+  await awake;
+  await race.webSocketMessage(ws, JSON.stringify(["circuit", "suzuka"]));
+  expect(sent.at(-2).type).toBe("road-error");
+  expect(sent.at(-1).circuit).toBe("spa");
+  expect(sent.at(-1).roster[0].ready).toBeFalse();
+  expect(race.road).toBe("/deck/roads/spa.road");
+  await race.webSocketMessage(ws, JSON.stringify(["circuit", "spielberg"]));
+  race.webSocketMessage(ws, JSON.stringify(["ai", "club", 1]));
+  const resumed = new RaceRoom(ctx, env);
+  await awake;
+  expect(resumed.road).toBe("/deck/roads/spielberg.road");
+  expect(resumed.room.ai).toEqual(["club"]);
+  expect(resumed.room.revision).toBe(3);
 });
 
 test("late controls that arrive together keep a driver in the race, and a flood does not", async () => {

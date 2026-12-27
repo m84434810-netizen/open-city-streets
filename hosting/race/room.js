@@ -1,10 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import physics from "./.build/assets/deck/grid.wasm";
-import { grid, hz, ranking, acknowledged } from "./.build/assets/deck/grid.js";
+import { courses, grid, hz, ranking, acknowledged } from "./.build/assets/deck/grid.js";
+import { levels } from "./.build/assets/deck/levels.js";
 import { unpack } from "./.build/assets/deck/roads.js";
 
 const disconnectGrace = 15000;
 const lobbyLimit = 10 * 60_000;
+const capacity = 4;
 const raceLimit = 20 * 60_000;
 // a gamepad sends up to 60 messages in a second, and after a short break in the network they arrive all at once.
 const burst = 256;
@@ -25,6 +27,8 @@ export class RaceRoom extends DurableObject {
     const saved = this.kv.get("race");
     if (!saved) return;
     this.room = saved.room;
+    this.room.ai ??= [];
+    this.room.revision ??= 0;
     for (const ws of ctx.getWebSockets()) {
       const { id, session } = ws.deserializeAttachment();
       this.attach(ws, id, session);
@@ -33,7 +37,7 @@ export class RaceRoom extends DurableObject {
   }
 
   async resume(frame) {
-    await this.loadRoad();
+    this.road = await this.loadRoad(this.room.circuit);
     if (frame) {
       this.sim = this.makeGrid();
       this.frame = frame;
@@ -49,10 +53,39 @@ export class RaceRoom extends DurableObject {
     if (this.room.phase === "race") this.schedule();
   }
 
-  // the road of a circuit is a file of the game. a room reads it once, before the first driver gets in.
-  async loadRoad() {
-    const file = new URL("/deck/roads/" + this.room.circuit + ".road", "https://race.internal");
-    this.road = await unpack(await this.env.ASSETS.fetch(file));
+  async loadRoad(circuit) {
+    const file = new URL("/deck/roads/" + circuit + ".road", "https://race.internal");
+    return unpack(await this.env.ASSETS.fetch(file));
+  }
+
+  changed() {
+    this.room.revision++;
+    for (const player of this.room.players) player.ready = false;
+    this.notify();
+  }
+
+  async changeCircuit(ws, circuit) {
+    const room = this.room;
+    if (this.loading || !courses.includes(circuit) || circuit === room.circuit) return;
+    this.loading = circuit;
+    this.changed();
+    const road = await this.loadRoad(circuit).catch(() => null);
+    if (this.room !== room) return;
+    this.loading = null;
+    if (road) {
+      this.road = road;
+      room.circuit = circuit;
+    } else send(ws, JSON.stringify({ type: "road-error" }));
+    this.notify();
+  }
+
+  changeDriver(id, delta) {
+    const { players, ai } = this.room;
+    if (!levels.some(level => level.id === id)) return;
+    if (delta === 1 && players.length + ai.length < capacity) ai.push(id);
+    else if (delta === -1 && ai.includes(id)) ai.splice(ai.lastIndexOf(id), 1);
+    else return;
+    this.changed();
   }
 
   attach(ws, id, session) {
@@ -61,7 +94,8 @@ export class RaceRoom extends DurableObject {
   }
 
   makeGrid() {
-    return grid(physics, this.road, this.room.formula, this.room.players.length, this.room.model);
+    const { players, formula, model, ai } = this.room;
+    return grid(physics, this.road, formula, players.length + ai.length, model, ai);
   }
 
   persist() {
@@ -71,11 +105,16 @@ export class RaceRoom extends DurableObject {
 
   notify() {
     this.persist();
-    const { id, circuit, formula, model, round, phase, players, quick, raceId } = this.room;
+    const { id, circuit, formula, model, round, phase, players, quick, raceId, ai, revision } = this.room;
     const roster = players.map(({ name, number, ready, away }) => ({ name, number, ready, connected: !away }));
+    for (const [i, difficulty] of ai.entries()) {
+      const level = levels.find(l => l.id === difficulty);
+      roster.push({ name: `AI ${i + 1} · ${level.label}`, connected: true, ai: true });
+    }
     for (const [key, ws] of this.links) {
       const slot = players.findIndex(p => p.id === key);
-      send(ws, JSON.stringify({ type: "room", code: id, phase, round, raceId, circuit, formula, model, quick, slot, roster }));
+      send(ws, JSON.stringify({ type: "room", code: id, phase, round, raceId, circuit, formula, model, quick,
+        slot, roster, ai, revision, loading: this.loading }));
     }
   }
 
@@ -90,8 +129,8 @@ export class RaceRoom extends DurableObject {
     const { id, driver, match } = JSON.parse(request.headers.get("X-Grid"));
     if (!this.room) {
       if (!match) return reject(404);
-      this.room = { id, ...match, round: 0, phase: "lobby", players: [], since: Date.now() };
-      await this.ctx.blockConcurrencyWhile(() => this.loadRoad());
+      this.room = { id, ...match, round: 0, phase: "lobby", players: [], ai: [], revision: 0, since: Date.now() };
+      await this.ctx.blockConcurrencyWhile(async () => { this.road = await this.loadRoad(match.circuit); });
       this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 30000));
     } else if (match && (!match.quick || !this.room.quick || this.room.phase !== "lobby" ||
         match.circuit !== this.room.circuit || match.formula !== this.room.formula || match.model !== this.room.model)) {
@@ -101,7 +140,7 @@ export class RaceRoom extends DurableObject {
     if (this.links.has(driver.id)) return reject(403);
     let player = players.find(p => p.id === driver.id);
     if (!player) {
-      if (phase !== "lobby" || players.length >= 4) return reject(409);
+      if (phase !== "lobby" || players.length + this.room.ai.length >= capacity) return reject(409);
       if (players.some(p => p.name === driver.name)) return reject(403);
       player = { id: driver.id, name: driver.name, number: driver.number, ready: false, away: 0 };
       players.push(player);
@@ -117,7 +156,7 @@ export class RaceRoom extends DurableObject {
     this.notify();
     if (this.frame) send(ws, this.frame);
     if (phase === "race") this.schedule();
-    if (players.length === 4) this.unlist();
+    if (players.length === capacity) this.unlist();
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -205,25 +244,31 @@ export class RaceRoom extends DurableObject {
     let msg;
     try { msg = JSON.parse(data); } catch { return; }
     if (!Array.isArray(msg)) return;
-    const [type, seq, steer, pedal, reverse] = msg;
+    const [type] = msg;
     const { phase, players } = this.room;
     const slot = players.findIndex(p => p.id === peer.id);
     if (slot < 0) return;
     if (type === "leave") return this.drop(ws, true);
-    if (type === "ping" && Number.isFinite(seq)) {
-      send(ws, JSON.stringify({ type: "pong", sent: seq }));
+    if (type === "ping" && Number.isFinite(msg[1])) {
+      send(ws, JSON.stringify({ type: "pong", sent: msg[1] }));
       return;
     }
-    if (type === "ready" && phase !== "race" && typeof seq === "boolean") {
-      if (players[slot].ready === seq) return;
-      players[slot].ready = seq;
+    if (phase === "lobby" && !this.room.quick && slot === 0) {
+      if (type === "circuit" && msg.length === 2) return this.changeCircuit(ws, msg[1]);
+      if (type === "ai" && msg.length === 3) return this.changeDriver(msg[1], msg[2]);
+    }
+    if (type === "ready" && phase !== "race" && typeof msg[1] === "boolean") {
+      const [, ready, revision = 0] = msg;
+      if (this.loading || revision !== this.room.revision || players[slot].ready === ready) return;
+      players[slot].ready = ready;
       const present = players.filter(p => !p.away);
-      if (present.length >= 2 && present.every(p => p.ready)) {
+      if (present.length + this.room.ai.length >= 2 && present.every(p => p.ready)) {
         this.room.players = present;
         this.start();
       } else this.notify();
       return;
     }
+    const [, seq, steer, pedal, reverse] = msg;
     if (phase !== "race" || type !== "drive" || msg.length !== 5 ||
         !Number.isInteger(seq) || seq <= (peer.seq ?? 0) || seq >= 16777216 ||
         !Number.isFinite(steer) || Math.abs(steer) > 1 ||
@@ -255,7 +300,7 @@ export class RaceRoom extends DurableObject {
       }
     }
     if (!this.links.size && (leave || phase !== "race")) this.clear();
-    else if (phase === "lobby" && players.length >= 2 && players.every(p => p.ready)) this.start();
+    else if (phase === "lobby" && players.length + this.room.ai.length >= 2 && players.every(p => p.ready)) this.start();
     else this.notify();
   }
 
@@ -274,7 +319,7 @@ export class RaceRoom extends DurableObject {
     for (const ws of this.links.values()) if (ws.readyState === WebSocket.OPEN) ws.close(4000, "Room expired");
     this.links.clear();
     this.peers.clear();
-    this.room = this.sim = this.frame = null;
+    this.room = this.sim = this.frame = this.loading = null;
     this.kv.delete("race");
     this.ctx.waitUntil(this.ctx.storage.deleteAlarm());
   }
