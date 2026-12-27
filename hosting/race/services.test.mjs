@@ -239,6 +239,39 @@ test("a failed track change keeps the previous road playable and the private gri
   expect(resumed.room.revision).toBe(3);
 });
 
+test("private rooms keep connected drivers, then save just the setup after the reconnect window", async () => {
+  const { RaceRoom } = await import("./room.js");
+  const kv = new Map();
+  kv.put = kv.set;
+  const ctx = { storage: { kv, setAlarm: async () => {}, deleteAlarm: async () => {} }, waitUntil() {} };
+  const race = new RaceRoom(ctx, {});
+  const driver = { id: "guest", away: 0 };
+  const old = Date.now() - 660000;
+  race.room = { id: "ABCD567", phase: "lobby", since: old, quick: false, circuit: "spa",
+    model: "gt3", ai: ["pro"], players: [driver] };
+  race.links.set(driver.id, {});
+  await race.alarm();
+  expect(race.room.phase).toBe("lobby");
+  race.room.phase = "results";
+  await race.alarm();
+  expect(race.room.phase).toBe("results");
+  race.links.clear();
+  race.room.phase = "race";
+  race.room.raceId = "active";
+  race.frame = new Float32Array(8);
+  driver.away = Date.now() - 60000;
+  await race.alarm();
+  expect(race.room.raceId).toBe("active");
+  driver.away = Date.now() - 121000;
+  await race.alarm();
+  expect(race.room).toMatchObject({ id: "ABCD567", phase: "lobby", players: [], circuit: "spa", model: "gt3", ai: ["pro"] });
+  expect(kv.get("race").frame).toBeNull();
+  expect(race.room.raceId).toBeUndefined();
+  race.room.since = old;
+  await race.alarm();
+  expect(kv.size).toBe(0);
+});
+
 test("late controls that arrive together keep a driver in the race, and a flood does not", async () => {
   const { RaceRoom } = await import("./room.js");
   const drive = messages => {
@@ -249,6 +282,7 @@ test("late controls that arrive together keep a driver in the race, and a flood 
     const ctx = { storage: { kv: new Map([["race", { room }]]), deleteAlarm: async () => {} }, getWebSockets: () => [ws],
       waitUntil() {}, blockConcurrencyWhile() {} };
     const race = new RaceRoom(ctx, {});
+    race.kv.put = race.kv.set;
     race.ctx = ctx;
     race.frame = new Float32Array(8);
     race.sim = { control() {}, retire() {}, snapshot: () => race.frame };

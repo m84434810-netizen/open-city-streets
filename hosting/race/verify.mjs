@@ -32,14 +32,36 @@ async function join(path, options = {}) {
     }
   };
   ws.onerror = () => { peer.error = true; };
-  ws.onclose = () => { peer.closed = true; open.delete(ws); };
+  ws.onclose = event => { peer.closeCode = event.code; peer.closed = true; open.delete(ws); };
   await waitFor(() => peer.room || peer.closed || peer.error, "no answer to " + path);
-  if (reject) return assert(!peer.room, "unexpected admission to " + path);
+  if (reject) {
+    assert(!peer.room, "unexpected admission to " + path);
+    return peer.closeCode;
+  }
   assert(peer.room, "could not join " + path);
   return peer;
 }
 
 try {
+  const expired = crypto.randomUUID().slice(0, 7).toUpperCase().replace(/[01]/g, "Z");
+  assert.equal(await join(expired, { reject: true }), 4004);
+  const revived = await join("renew/" + expired + "/spa/gt3");
+  assert.equal(revived.room.code, expired);
+  assert.equal(revived.room.quick, false);
+  await join("renew/" + expired + "/suzuka/formula", { reject: true });
+  const invited = await join(expired);
+  assert.equal(invited.room.circuit, "spa");
+  assert.equal(invited.room.model, "gt3");
+  assert.equal(invited.room.slot, 1);
+  invited.send("leave");
+  revived.send("leave");
+  await waitFor(() => revived.closed && invited.closed, "room did not empty");
+  const reopened = await join(expired);
+  assert.equal(reopened.room.slot, 0);
+  assert.equal(reopened.room.model, "gt3");
+  reopened.send("leave");
+  console.log("Expired invite, same-code renewal, collision protection and empty lobby recovery passed");
+
   const host = await join("host/spa/formula");
   const friend = await join(host.room.code);
   friend.send("ai", "elite", 1);

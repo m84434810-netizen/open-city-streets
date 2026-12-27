@@ -4,7 +4,7 @@ import { courses, grid, hz, ranking, acknowledged } from "./.build/assets/deck/g
 import { levels } from "./.build/assets/deck/levels.js";
 import { unpack } from "./.build/assets/deck/roads.js";
 
-const disconnectGrace = 15000;
+const disconnectGrace = room => room.quick ? 15000 : 120000;
 const lobbyLimit = 10 * 60_000;
 const capacity = 4;
 const raceLimit = 20 * 60_000;
@@ -127,6 +127,7 @@ export class RaceRoom extends DurableObject {
 
   async fetch(request) {
     const { id, driver, match } = JSON.parse(request.headers.get("X-Grid"));
+    if (this.abandoned(Date.now())) this.resetLobby();
     if (!this.room) {
       if (!match) return reject(404);
       this.room = { id, ...match, round: 0, phase: "lobby", players: [], ai: [], revision: 0, since: Date.now() };
@@ -145,7 +146,7 @@ export class RaceRoom extends DurableObject {
       player = { id: driver.id, name: driver.name, number: driver.number, ready: false, away: 0 };
       players.push(player);
     } else {
-      if (!player.away || Date.now() - player.away > disconnectGrace) return reject(409);
+      if (!player.away || Date.now() - player.away > disconnectGrace(this.room)) return reject(409);
       player.away = 0;
       player.name = driver.name;
     }
@@ -200,7 +201,7 @@ export class RaceRoom extends DurableObject {
     if (ticks <= 0) return;
     this.room.players.forEach((player, slot) => {
       const peer = this.peers.get(this.links.get(player.id));
-      if (player.away && now - player.away > disconnectGrace) this.sim.retire(slot);
+      if (player.away && now - player.away > disconnectGrace(this.room)) this.sim.retire(slot);
       else if (!peer || now - peer.input > 650) {
         this.sim.control(slot, acknowledged(this.frame, slot), 0, -0.7, false);
       }
@@ -299,7 +300,8 @@ export class RaceRoom extends DurableObject {
         this.broadcast();
       }
     }
-    if (!this.links.size && (leave || phase !== "race")) this.clear();
+    if (this.abandoned(Date.now()) || (!this.links.size && phase === "lobby")) this.resetLobby();
+    else if (!this.links.size && this.room.quick && (leave || phase !== "race")) this.clear();
     else if (phase === "lobby" && players.length + this.room.ai.length >= 2 && players.every(p => p.ready)) this.start();
     else this.notify();
   }
@@ -310,6 +312,24 @@ export class RaceRoom extends DurableObject {
     this.drop(ws);
   }
   webSocketError(ws) { this.drop(ws); }
+
+  abandoned(now) {
+    const room = this.room;
+    return room && !room.quick && !this.links.size && room.phase !== "lobby" &&
+      room.players.every(p => now - p.away > disconnectGrace(room));
+  }
+
+  resetLobby() {
+    const room = this.room;
+    if (room.quick) return this.clear();
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = this.sim = this.frame = this.loading = null;
+    // retain only the private setup. the next driver with the invite hosts a fresh grid.
+    const { id, circuit, formula, model, ai } = room;
+    this.room = { id, circuit, formula, model, ai, quick: false, round: 0, phase: "lobby",
+      players: [], revision: 0, since: Date.now() };
+    this.persist();
+  }
 
   clear() {
     if (!this.room) return;
@@ -328,8 +348,9 @@ export class RaceRoom extends DurableObject {
     const room = this.room;
     if (!room) return;
     const now = Date.now();
-    if ((!this.links.size && room.players.every(p => now - p.away > disconnectGrace)) ||
-        (room.phase !== "race" && now - room.since > lobbyLimit) ||
+    if (this.abandoned(now)) this.resetLobby();
+    else if ((room.quick && !this.links.size && room.players.every(p => now - p.away > disconnectGrace(room))) ||
+        (room.phase !== "race" && (room.quick || !this.links.size) && now - room.since > lobbyLimit) ||
         (room.phase === "race" && now - room.since > raceLimit + 60000)) return this.clear();
     await this.ctx.storage.setAlarm(now + 30000);
     for (const [ws, peer] of this.peers) {
