@@ -115,7 +115,7 @@ test("room upgrades use the verified profile and reject anonymous or off-site re
   const env = {
     CONNECTIONS: { limit: async () => ({ success: true }) },
     ACCOUNTS: { profile: async () => ({ name: "Cedar", number: 7 }) },
-    QUEUES: { getByName(key) { expect(key).toBe("spa/gt"); return queue; } },
+    QUEUES: { getByName(key) { expect(key).toBe("public"); return queue; } },
     ROOMS: { getByName(id) { return { fetch(_, { headers }) {
       const data = JSON.parse(headers.get("X-Grid"));
       expect(data.id).toBe(id);
@@ -140,7 +140,7 @@ test("room upgrades use the verified profile and reject anonymous or off-site re
   expect(queue.ctx.storage.kv.size).toBe(0);
 });
 
-test("road models get separate queues and carry their identity into a private grid", async () => {
+test("all road models share one public queue and private hosts bypass it", async () => {
   for (const model of ["gt3", "touring", "m3", "g63", "mcqueen", "tow-mater", "guido"]) {
     for (const quick of [false, true]) {
       const url = new URL("/api/room/" + (quick ? "quick" : "host") + "/spielberg/" + model, base);
@@ -149,7 +149,7 @@ test("road models get separate queues and carry their identity into a private gr
         CONNECTIONS: { limit: async () => ({ success: true }) },
         ACCOUNTS: { profile: async () => ({ name: "Cedar", number: 7 }) },
         QUEUES: { getByName(id) {
-          expect(id).toBe("spielberg/" + model);
+          expect(id).toBe("public");
           visited = true;
           return { next: () => "ABCD567" };
         } },
@@ -204,7 +204,7 @@ test("a race saved by an earlier car model closes its room instead of failing on
   expect(same.closed).toEqual([]);
   const older = await wake(4);
   expect(older.closed).toEqual([4000]);
-  expect(older.released).toEqual(["spa/gt3"]);
+  expect(older.released).toEqual(["public"]);
   expect(older.kv.size).toBe(0);
   const late = await older.room.fetch(new Request(base, { headers: { "X-Grid": JSON.stringify({ driver: { id: "guest" } }) } }));
   expect(late.status).toBe(404);

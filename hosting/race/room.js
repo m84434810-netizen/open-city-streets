@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { publicQueue } from "./join.js";
 import physics from "./.build/assets/deck/grid.wasm";
 import { courses, grid, hz, ranking, acknowledged } from "./.build/assets/deck/grid.js";
 import { levels } from "./.build/assets/deck/levels.js";
@@ -145,28 +146,27 @@ export class RaceRoom extends DurableObject {
   }
 
   unlist() {
-    const { circuit, formula, model, id, quick } = this.room;
-    if (!quick) return;
-    const queue = this.env.QUEUES.getByName(circuit + "/" + (model ?? (formula ? "formula" : "gt")));
-    this.ctx.waitUntil(queue.release(id).catch(() => {}));
+    const { id, quick } = this.room;
+    if (quick) this.ctx.waitUntil(publicQueue(this.env).release(id).catch(() => {}));
   }
 
   async fetch(request) {
     const { id, driver, match } = JSON.parse(request.headers.get("X-Grid"));
     if (this.abandoned(Date.now())) this.resetLobby();
+    // only the first public driver's car and circuit matter. later arrivals load the existing grid.
     if (!this.room) {
       if (!match) return reject(404);
       this.room = { id, ...match, round: 0, phase: "lobby", players: [], ai: [], revision: 0, since: Date.now() };
       await this.ctx.blockConcurrencyWhile(async () => { this.road = await this.loadRoad(match.circuit); });
       this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 30000));
-    } else if (match && (!match.quick || !this.room.quick || this.room.phase !== "lobby" ||
-        match.circuit !== this.room.circuit || match.formula !== this.room.formula || match.model !== this.room.model)) {
+    } else if (match && (!match.quick || !this.room.quick || this.room.phase !== "lobby")) {
       return reject(409);
     }
     const { players, phase } = this.room;
     if (this.links.has(driver.id)) return reject(403);
     let player = players.find(p => p.id === driver.id);
     if (!player) {
+      // keep a full lobby eligible if a seat opens up. a fifth driver rolls the queue forward on 409.
       if (phase !== "lobby" || players.length + this.room.ai.length >= capacity(this.room)) return reject(409);
       if (players.some(p => p.name === driver.name)) return reject(403);
       player = { id: driver.id, name: driver.name, number: driver.number, ready: false, away: 0 };
@@ -189,7 +189,6 @@ export class RaceRoom extends DurableObject {
     this.notify();
     if (this.frame) send(ws, this.frame);
     if (phase === "race") this.schedule();
-    if (players.length === capacity(this.room)) this.unlist();
     return new Response(null, { status: 101, webSocket: client });
   }
 

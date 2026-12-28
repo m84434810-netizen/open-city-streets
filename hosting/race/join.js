@@ -11,8 +11,9 @@ const cars = ["gt", ...vehicles.filter(({ id }) => id !== "vector").map(({ id })
 const renewal = /^\/renew\/([A-HJ-NP-Z2-9]{7})(\/[^/]+\/[^/]+)$/;
 const event = new RegExp(`^/(host|quick)/(${courses.join("|")})/(${cars.join("|")})$`);
 
-// each circuit and class has a separate open grid. an invitation still goes
-// straight to its own room, even if a new public race is filling up.
+// only matchmaking shares this queue. each race still runs in its own room.
+export const publicQueue = env => env.QUEUES.getByName("public");
+
 export class RaceQueue extends DurableObject {
   next(skip) {
     let waiting = this.ctx.storage.kv.get("waiting");
@@ -47,7 +48,7 @@ export async function connect(request, env, url) {
     if (request.headers.has(k)) headers.set(k, request.headers.get(k));
   }
   const quick = choice?.[1] === "quick";
-  const queue = quick && env.QUEUES.getByName(choice[2] + "/" + choice[3]);
+  const queue = quick && publicQueue(env);
   let id;
   for (let attempt = 0; attempt < 3; attempt++) {
     id = renew ? renew[1] : quick ? await queue.next(id) : choice ? code() : path.slice(1);
