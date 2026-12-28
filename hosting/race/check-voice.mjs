@@ -71,14 +71,20 @@ const heard = page => page.waitForFunction(() => {
 const silent = page => page.waitForFunction(() => document.querySelector(".radio-call").hidden);
 async function checkHud(page, name) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await page.waitForSelector("#direction");
-  const overlaps = await page.evaluate(() => {
-    const mic = document.querySelector("#hud .voice-control").getBoundingClientRect();
-    const reverse = document.querySelector("#direction").getBoundingClientRect();
-    return mic.left < reverse.right && mic.right > reverse.left && mic.top < reverse.bottom && mic.bottom > reverse.top;
+  const overlaps = await page.locator("#hud .voice-control:visible").evaluate(button => {
+    const mic = button.getBoundingClientRect();
+    const conflicts = [];
+    for (const other of document.querySelectorAll("#hud button")) {
+      if (other === button || !other.checkVisibility({ visibilityProperty: true })) continue;
+      const box = other.getBoundingClientRect();
+      if (mic.left < box.right && mic.right > box.left && mic.top < box.bottom && mic.bottom > box.top) {
+        conflicts.push(other.ariaLabel || other.textContent);
+      }
+    }
+    return conflicts;
   });
   await shot(page, name);
-  assert(!overlaps, "reverse overlaps voice in " + name);
+  assert.deepEqual(overlaps, [], "buttons overlapping voice in " + name + ": " + overlaps.join(", "));
 }
 const lines = async count => {
   for (let i = 0; i < 150; i++) {
@@ -90,9 +96,12 @@ const lines = async count => {
 let a, b;
 try {
   await site.relay(browser);
+  // a guest request succeeds before wrangler connects the account worker. an
+  // expired local session makes the readiness check use the same binding as voice.
+  const headers = { Cookie: "race-session=" + "0".repeat(64) };
   for (let i = 0; ; i++) {
     if (server.exitCode !== null || i >= 900) throw Error("local workers did not start");
-    if (await fetch(origin + "/api/driver").then(r => r.ok, () => false)) break;
+    if (await fetch(origin + "/api/driver", { headers }).then(r => r.ok, () => false)) break;
     await Bun.sleep(100);
   }
   [a, b] = await Promise.all([open(false), open(true)]);

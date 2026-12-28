@@ -524,11 +524,11 @@ test("invalid, excessive or non-driving data cannot be broadcast", async () => {
   expect(await b.next("close-event")).toEqual({ type: "close-event", code: 1008 });
 });
 
-// open the microphone of a driver, as a browser does.
-async function talk(driver, turn = 1) {
+// join voice as a speaker or a listener, as a browser does.
+async function talk(driver, turn = 1, open = true) {
   driver.send("voice", { offer, turn });
   expect((await driver.next("voice", m => m.answer)).turn).toBe(turn);
-  driver.send("voice", { open: true, turn });
+  driver.send("voice", { open, turn });
 }
 // the state may have arrived already, while the test waited for another message.
 async function sees(driver, other, level) {
@@ -669,12 +669,14 @@ test("a voice pauses after three people who heard it reported it, and the drive 
     await enroll(id, number);
     const driver = await shard()("Driver", id, "/drive", number);
     driver.send("pose", { pose: at(200) });
-    await talk(driver);
+    // listen only so the reporters cannot offer each other tracks while waiting
+    // for the speaker's roster update. sees() would discard those offers.
+    await talk(driver, 1, null);
     await sees(driver, b, 2);
     // nobody can report a voice from afar that they never heard.
     driver.send("voice", { report: b.welcome.me });
     driver.send("pose", { pose: at(20) });
-    while (!(await hears(driver)).includes(b.welcome.me));
+    expect(await hears(driver)).toEqual([b.welcome.me]);
     return driver;
   }));
   // a seat closes after 25 quiet seconds, and a busy machine may need them.
