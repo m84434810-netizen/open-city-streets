@@ -15,8 +15,10 @@
 !hosting/race/join.js
 !hosting/race/room.js
 !hosting/race/saves.js
+!hosting/race/voice.js
 !hosting/race/wheel.js
 !hosting/race/services.test.mjs
+!hosting/race/voice.test.mjs
 !hosting/www/redirect.js
 !hosting/www/redirect.test.mjs
 !controller/*.js
