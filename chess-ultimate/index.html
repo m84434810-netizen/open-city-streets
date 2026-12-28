@@ -714,11 +714,11 @@ function initializeEngine() {
     updateEngineState("Ваш браузер не поддерживает Worker");
     return;
   }
-  const engineUrl = "https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/stockfish-19-lite-single.js";
   const engineBase = "https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/";
+  const engineUrl = engineBase + "stockfish-19-lite-single.js";
   try {
-    // A blob bootstrap keeps the worker same-origin while loading the official
-    // Stockfish worker script and its matching WASM file from the package CDN.
+    // Classic same-origin bootstrap imports Stockfish and points WASM loading
+    // at the matching CDN directory.
     const bootstrap = [
       "self.Module = self.Module || {};",
       "self.Module.locateFile = function(file) { return " + JSON.stringify(engineBase) + " + file; };",
@@ -728,13 +728,15 @@ function initializeEngine() {
     const workerUrl = URL.createObjectURL(workerBlob);
     engine = new Worker(workerUrl);
     engine.addEventListener("error", () => {
-      engineFailed = true;
-      engineReady = false;
-      updateEngineState("Ошибка загрузки движка или WASM");
+      if (!engineReady) {
+        engineFailed = true;
+        updateEngineState("Ошибка загрузки движка/WASM — включится запасной режим");
+        processEngineQueue();
+      }
     });
   } catch (error) {
     engineFailed = true;
-    updateEngineState("Не удалось запустить движок");
+    updateEngineState("Не удалось запустить движок — запасной режим");
     return;
   }
   engine.onmessage = event => {
@@ -814,19 +816,22 @@ function processEngineQueue() {
 
 function engineCommand(position, go) {
   return new Promise(resolve => {
-    if (engineFailed || !engine) {
-      resolve(null);
-      return;
-    }
-    engineQueue.push({ position, go, resolve });
+    if (engineFailed || !engine) { resolve(null); return; }
+    let settled = false;
+    const done = value => { if (!settled) { settled = true; resolve(value); } };
+    engineQueue.push({ position, go, resolve: done });
     processEngineQueue();
+    // Never leave the computer turn waiting forever for a worker that failed silently.
     setTimeout(() => {
-      const index = engineQueue.findIndex(task => task.resolve === resolve);
-      if (index !== -1) {
-        engineQueue.splice(index, 1);
-        resolve(null);
+      const index = engineQueue.findIndex(task => task.resolve === done);
+      if (index !== -1) engineQueue.splice(index, 1);
+      if (activeSearch === done) {
+        activeSearch = null;
+        try { engine.postMessage("stop"); } catch (error) {}
+        processEngineQueue();
       }
-    }, 25000);
+      done(null);
+    }, 9000);
   });
 }
 
