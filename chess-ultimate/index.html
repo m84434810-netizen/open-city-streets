@@ -688,8 +688,23 @@ function initializeEngine() {
     return;
   }
   const engineUrl = "https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/stockfish-19-lite-single.js";
+  const engineBase = "https://cdn.jsdelivr.net/npm/stockfish@19.0.2/bin/";
   try {
-    engine = new Worker(engineUrl);
+    // A blob bootstrap keeps the worker same-origin while loading the official
+    // Stockfish worker script and its matching WASM file from the package CDN.
+    const bootstrap = [
+      "self.Module = self.Module || {};",
+      "self.Module.locateFile = function(file) { return " + JSON.stringify(engineBase) + " + file; };",
+      "importScripts(" + JSON.stringify(engineUrl) + ");"
+    ].join("\\n");
+    const workerBlob = new Blob([bootstrap], { type: "text/javascript" });
+    const workerUrl = URL.createObjectURL(workerBlob);
+    engine = new Worker(workerUrl);
+    engine.addEventListener("error", () => {
+      engineFailed = true;
+      engineReady = false;
+      updateEngineState("Ошибка загрузки движка или WASM");
+    });
   } catch (error) {
     engineFailed = true;
     updateEngineState("Не удалось запустить движок");
