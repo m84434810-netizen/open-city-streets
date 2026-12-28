@@ -68,12 +68,21 @@ Clone [Exact Racing](https://github.com/rami-maalouf/exact-racing) and [build it
 | Where | Command | Check |
 | --- | --- | --- |
 | hosting | `bun race/verify.mjs` | Matchmaking, admission, contact, reconnects and retirement |
+| hosting | `bun race/check-voice.mjs` | Starts its own local workers and media relay. Two Chromium guests test voice, listening without permission, mute, reports and reconnects. Use `FULL=1` to drive through results and a rematch. Run separately from `race:dev`. |
 | exact-racing | `bun run test:controls http://127.0.0.1:8795/` | Gamepads, touch steering, motion permissions, menus and connection changes |
 | exact-racing | `DUEL=1 bun run test:phone` | Scan a rendered QR, test manual pairing, drive and join a private two-driver race with a phone and an Xbox controller |
 | exact-racing | `bun run test:accounts` | Sign-in, username, file transfer, revocation and recovery in a fresh browser |
 | exact-racing | `MEMBER=1 bun run test:multiplayer` | Full race, account backup, rematch and two replays through real browser controls |
 
 For a release, first pass [the security gate](security-ci.md), apply the account migration, and publish the account service including its named entrypoint. Leave its existing secrets in place. Build with `bun run release` in Exact Racing. Run `bun race/stage.mjs --release` and `bun run wrangler deploy --config race/wrangler.jsonc --dry-run` here to verify that the packaged client and server match. Test the staged pair with `bun race/dev.mjs --staged`. Publish with `bun run deploy:race`. The race deployment uses four SQLite Durable Object classes, one service binding and the custom domain. It uses no copy of the sign-in keys.
+
+### Racing voice
+
+Everyone who opts in to the same public or private room can speak at any distance. The [room](race/voice.js) chooses all other connected microphones, up to 19 per driver, and excludes muted pairs in both directions. Neither browser coordinates nor grid positions affect the conversation. Voice signaling uses the race socket. The relay carries audio separately from driving inputs and replay data.
+
+Apply migration `0011_race_voice_reports.sql` to the account database and publish the account Worker before the race Worker. The existing `RacingAccounts` service binding uses the [city relay credentials](#nearby-voice) and shares its usage limit. No relay credentials go into the racing deployment. Without the credentials, rooms still work with voice hidden.
+
+Racing has separate moderation because guests can join. Only someone who received a driver's audio track can report that driver. The `race_voice_reports` table stores two race voice identifiers and a timestamp. Three different reporters in seven days pause racing voice. Starting voice clears reports older than 90 days. Clearing guest cookies changes a guest's identifier.
 
 ## Multiplayer launch notifications
 

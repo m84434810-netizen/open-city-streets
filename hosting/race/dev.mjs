@@ -38,6 +38,10 @@ const login = await Bun.file(join(hosting, "wrangler.jsonc")).json();
 login.name = "racing-local-accounts";
 login.routes = [];
 login.vars = { ACCOUNT_ORIGIN: account, LOGIN_MAIL: "cloudflare", RACE_ORIGIN: game };
+if (/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.RACE_TEST_RELAY)) {
+  Object.assign(login.vars, { VOICE_RELAY: process.env.RACE_TEST_RELAY + "/relay/v1",
+    VOICE_APP_ID: "app", VOICE_APP_SECRET: "secret" });
+}
 await Bun.write(join(identity, "wrangler.jsonc"), JSON.stringify(login));
 try {
   await writeFile(join(identity, ".dev.vars"),

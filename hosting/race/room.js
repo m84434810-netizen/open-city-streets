@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { publicQueue } from "./join.js";
+import { RaceVoice } from "./voice.js";
 import physics from "./.build/assets/deck/grid.wasm";
 import { courses, grid, hz, ranking, acknowledged } from "./.build/assets/deck/grid.js";
 import { levels } from "./.build/assets/deck/levels.js";
@@ -30,6 +31,7 @@ export class RaceRoom extends DurableObject {
 
   constructor(ctx, env) {
     super(ctx, env);
+    if (env.ACCOUNTS) this.chat = new RaceVoice(ctx, env.ACCOUNTS);
     this.kv = ctx.storage.kv;
     const saved = this.kv.get("race");
     if (!saved) return;
@@ -118,6 +120,8 @@ export class RaceRoom extends DurableObject {
   attach(ws, id, session) {
     this.links.set(id, ws);
     this.peers.set(ws, { id, session, budget: burst, last: Date.now(), input: 0 });
+    const player = this.room.players.find(p => p.id === id);
+    if (this.chat && player) this.ctx.waitUntil(this.chat.attach(ws, player));
   }
 
   makeGrid() {
@@ -269,10 +273,12 @@ export class RaceRoom extends DurableObject {
     const now = Date.now();
     peer.budget = Math.min(burst, peer.budget + (now - peer.last) * 0.09) - 1;
     peer.last = now;
-    if (peer.budget < 0 || typeof data !== "string" || data.length > 128) {
+    const voice = typeof data === "string" && data.startsWith('{"type":"voice"');
+    if (peer.budget < 0 || typeof data !== "string" || data.length > (voice ? 98304 : 128)) {
       this.drop(ws, true, 1008);
       return;
     }
+    if (voice) return this.chat?.message(ws, data, now);
     let msg;
     try { msg = JSON.parse(data); } catch { return; }
     if (!Array.isArray(msg)) return;
@@ -323,6 +329,7 @@ export class RaceRoom extends DurableObject {
     if (!peer) return;
     this.peers.delete(ws);
     this.links.delete(peer.id);
+    this.chat?.detach(ws);
     if (ws.readyState < WebSocket.CLOSING) ws.close(code, leave ? "Left race" : "Disconnected");
     const { phase, players } = this.room;
     const slot = players.findIndex(p => p.id === peer.id);
@@ -378,7 +385,10 @@ export class RaceRoom extends DurableObject {
     this.unlist();
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
-    for (const ws of this.links.values()) if (ws.readyState === WebSocket.OPEN) ws.close(4000, "Room expired");
+    for (const ws of this.links.values()) {
+      this.chat?.detach(ws);
+      if (ws.readyState === WebSocket.OPEN) ws.close(4000, "Room expired");
+    }
     this.links.clear();
     this.peers.clear();
     this.room = this.sim = this.frame = this.loading = null;
@@ -405,6 +415,7 @@ export class RaceRoom extends DurableObject {
         const player = room.players.find(p => p.id === peer.id);
         if (player && player.name !== driver.name) {
           player.name = driver.name;
+          this.chat?.refresh();
           this.notify();
         }
       }

@@ -261,7 +261,7 @@ export class DriveRooms extends DurableObject {
       else if (now - entry.asked < 500) send(socket, { type: "voice", lost: true, turn });
       else {
         entry.asked = now;
-        entry.voice ??= new Voice(this.env, driver.account, entry.met, teller(socket));
+        entry.voice ??= Voice.city(this.env, driver.account, entry.met, teller(socket));
         this.ctx.waitUntil(entry.voice.start(offer, turn, mutes));
       }
     } else if (typeof answer === "string") entry.voice?.answer(answer, turn);
