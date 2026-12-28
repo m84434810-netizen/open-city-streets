@@ -753,6 +753,7 @@ function handleEngineLine(line) {
     const pending = activeSearch;
     activeSearch = null;
     if (pending) pending(best);
+    processEngineQueue();
   }
 }
 
