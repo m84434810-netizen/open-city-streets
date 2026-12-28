@@ -232,7 +232,7 @@ try {
     assert.equal(await race.exited, 0);
   }
 } catch (error) {
-  for (const [index, page] of [a, b].entries()) if (page) {
+  for (const [index, page] of [a, b].entries()) if (page && !page.isClosed()) {
     await shot(page, "failure-" + index);
     console.error(await page.locator("#voice-chat").innerText({ timeout: 1000 }).catch(() => "no voice panel"));
   }
