@@ -696,7 +696,7 @@ function initializeEngine() {
       "self.Module = self.Module || {};",
       "self.Module.locateFile = function(file) { return " + JSON.stringify(engineBase) + " + file; };",
       "importScripts(" + JSON.stringify(engineUrl) + ");"
-    ].join("\\n");
+    ].join("\n");
     const workerBlob = new Blob([bootstrap], { type: "text/javascript" });
     const workerUrl = URL.createObjectURL(workerBlob);
     engine = new Worker(workerUrl);
@@ -837,7 +837,7 @@ async function botMove() {
   setCoach("СОПЕРНИК ДУМАЕТ", "Я проверяю возможные продолжения. Сейчас выберу ход.");
   renderBoard();
 
-  const best = await requestBestMove(18);
+  const best = await requestBestMove(16);
   if (!gameStarted || gameFinished) {
     thinking = false;
     return;
@@ -879,7 +879,7 @@ async function showHint() {
   }
   $("hintBtn").disabled = true;
   setCoach("АНАЛИЗ", "Stockfish ищет сильнейшее продолжение…");
-  const best = await requestBestMove(16);
+  const best = await requestBestMove(14);
   $("hintBtn").disabled = false;
   if (!best) {
     setCoach("ПОДСКАЗКА", "Движок пока недоступен. Дождитесь его загрузки и попробуйте снова.");
